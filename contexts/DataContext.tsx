@@ -17,12 +17,13 @@ type DBTransportEntry = {
   goods_weight: number;
   rent: number;
   holting: number;
-  collection_point: string;
+  collection_point: number;
   collection_point_amount: number;
   total_rent: number;
   payment_status: string;
-  payment_date: string | null;
+  received_payment_date: string | null;
   created_at: string;
+  updated_at: string;
 };
 
 type DBManualInvoice = {
@@ -30,13 +31,14 @@ type DBManualInvoice = {
   user_id: string;
   name: string;
   file_uri: string;
-  upload_date: string;
+  upload_date?: string; // Make optional in case column doesn't exist yet
+  created_at?: string; // Fallback to created_at if upload_date doesn't exist
 };
 
 const mapDBEntryToTransportEntry = (dbEntry: DBTransportEntry): TransportEntry => ({
   id: dbEntry.id,
   date: dbEntry.date,
-  lrNo: dbEntry.lr_no,
+  lrNo: dbEntry.lr_no || '',
   vehicleNumber: dbEntry.vehicle_number,
   vehicleType: dbEntry.vehicle_type as any,
   fromPlace: dbEntry.from_place,
@@ -44,12 +46,12 @@ const mapDBEntryToTransportEntry = (dbEntry: DBTransportEntry): TransportEntry =
   invoiceNumber: dbEntry.invoice_number,
   goodsWeight: dbEntry.goods_weight,
   rent: dbEntry.rent,
-  holting: dbEntry.holting,
-  collectionPoint: dbEntry.collection_point,
-  collectionPointAmount: dbEntry.collection_point_amount,
-  totalRent: dbEntry.total_rent,
+  holting: dbEntry.holting || 0,
+  collectionPoint: dbEntry.collection_point?.toString() || '0',
+  collectionPointAmount: dbEntry.collection_point_amount || 0,
+  totalRent: dbEntry.total_rent || 0,
   paymentStatus: dbEntry.payment_status as any,
-  paymentDate: dbEntry.payment_date || undefined,
+  paymentDate: dbEntry.received_payment_date || undefined,
   createdAt: dbEntry.created_at,
 });
 
@@ -64,19 +66,19 @@ const mapTransportEntryToDB = (entry: Omit<TransportEntry, 'id' | 'createdAt'>, 
   invoice_number: entry.invoiceNumber,
   goods_weight: entry.goodsWeight,
   rent: entry.rent,
-  holting: entry.holting,
-  collection_point: entry.collectionPoint,
-  collection_point_amount: entry.collectionPointAmount,
-  total_rent: entry.totalRent,
+  holting: entry.holting || 0,
+  collection_point: parseInt(entry.collectionPoint) || 0,
+  collection_point_amount: entry.collectionPointAmount || 0,
+  total_rent: entry.totalRent || 0,
   payment_status: entry.paymentStatus,
-  payment_date: entry.paymentDate || null,
+  received_payment_date: entry.paymentDate || null,
 });
 
 const mapDBInvoiceToManualInvoice = (dbInvoice: DBManualInvoice): ManualInvoice => ({
   id: dbInvoice.id,
   name: dbInvoice.name,
   fileUri: dbInvoice.file_uri,
-  uploadDate: dbInvoice.upload_date,
+  uploadDate: dbInvoice.upload_date || dbInvoice.created_at || new Date().toISOString().split('T')[0],
 });
 
 export const [DataProvider, useData] = createContextHook(() => {
@@ -104,9 +106,21 @@ export const [DataProvider, useData] = createContextHook(() => {
           .order('created_at', { ascending: false }),
         supabase
           .from('manual_invoices')
-          .select('*')
+          .select('id, user_id, name, file_uri, upload_date, created_at')
           .eq('user_id', user.id)
-          .order('upload_date', { ascending: false }),
+          .order('upload_date', { ascending: false })
+          .then(result => {
+            // If table or columns don't exist, return empty result
+            if (result.error && (result.error.code === '42703' || result.error.code === '42P01')) {
+              console.log('Manual invoices table or columns not found, skipping invoices');
+              return { data: [], error: null };
+            }
+            return result;
+          })
+          .catch(error => {
+            console.log('Error loading invoices, skipping:', error.message);
+            return { data: [], error: null };
+          }),
       ]);
 
       if (entriesResult.error) {
@@ -117,7 +131,8 @@ export const [DataProvider, useData] = createContextHook(() => {
       }
 
       if (invoicesResult.error) {
-        console.error('Error loading invoices:', invoicesResult.error);
+        console.log('Manual invoices not available:', invoicesResult.error.message);
+        setInvoices([]);
       } else {
         console.log('Loaded invoices:', invoicesResult.data?.length);
         setInvoices((invoicesResult.data || []).map(mapDBInvoiceToManualInvoice));
